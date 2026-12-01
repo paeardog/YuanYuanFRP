@@ -1,0 +1,54 @@
+name: Build macOS Universal
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/build-macos.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Rust targets
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default stable
+
+      - name: Build macOS bundles
+        working-directory: src-tauri
+        env:
+          APPLE_SIGNING_IDENTITY: "-"
+        run: ../frontend/node_modules/.bin/tauri build --ci --target universal-apple-darwin --bundles app,dmg -- --locked
+
+      - name: Verify macOS app
+        working-directory: src-tauri
+        run: |
+          app=target/universal-apple-darwin/release/bundle/macos/YuanYuanFRP.app
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64
+          codesign --verify --strict "$app"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YuanYuanFRP-macOS-Universal
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          compression-level: 0
