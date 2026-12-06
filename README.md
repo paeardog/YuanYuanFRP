@@ -41,15 +41,7 @@ Logo 就是那个哭哭啼啼的小家伙，没什么深意：
 
 ## 🖼 截图
 
-> 待补充：请在此处放置应用截图。
-
-```text
-screenshots/
-├── dashboard.png   # 总览 / 仪表盘
-├── tunnels.png     # 隧道配置
-├── logs.png        # 实时日志
-└── settings.png    # 设置页
-```
+![总览](screenshots/dashboard.png)
 
 ---
 
