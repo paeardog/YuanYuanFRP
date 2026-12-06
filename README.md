@@ -70,10 +70,12 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js dev
 
 ### Windows 打包
 
-```bash
-node frontend/node_modules/@tauri-apps/cli/tauri.js build
-# 产物：src-tauri/target/release/bundle/nsis/YuanYuanFRP_0.1.0_x64-setup.exe
+```powershell
+npm.cmd ci --prefix frontend
+node frontend/node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundles nsis --target x86_64-pc-windows-msvc -- --locked
 ```
+
+安装包生成在 `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/`。正式发布时使用发布者证书签名。
 
 ### 卸载
 
@@ -122,7 +124,7 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build
 │   │   ├── autostart.rs       # 注册表 Run 项
 │   │   └── uninstall.rs       # --uninstall 命令行卸载
 │   ├── capabilities/          # 权限声明
-│   ├── windows/hooks.nsi      # 安装器钩子（语言选择、Defender 排除项、卸载清理）
+│   ├── windows/hooks.nsi      # 安装器钩子（语言选择、卸载清理）
 │   ├── windows/installer/     # 安装器位图（header / sidebar）与 defender.ps1
 │   └── tauri.conf.json
 └── README.md
@@ -149,13 +151,13 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build
 - **仅当前用户**：安装到 `%LOCALAPPDATA%\YuanYuanFRP`，卸载信息写入 HKCU，不需要管理员权限（普通用户账号）。
 - **所有用户**：安装到 `C:\Program Files\YuanYuanFRP`，卸载信息写入 HKLM，需要管理员授权；没有管理员权限的账号无法选择此模式。
 
-管理员账号启动安装器时会先经过一次 UAC（Windows 的 `highest` 执行级别）；普通用户选择「仅当前用户」时不会额外提权。
+安装器在选择「为所有用户安装」时请求管理员授权。
 
 - ✅ 创建桌面快捷方式
 - ✅ 创建开始菜单项
 - ✅ 卸载时勾选「删除应用程序数据」可清除当前用户的配置与 frpc 缓存（旧版数据会自动迁移到新目录）
 - 💡 frpc 统一放在 `%APPDATA%\YuanYuanFRP\bin`，两种安装模式共用，重装/切换模式不用重新下载（旧版 `%APPDATA%\cn.yuanyuan.frp` 会自动迁移）
-- ⚠️ Windows 安全中心排除项：安装后会尝试把**安装目录**和 `%APPDATA%\YuanYuanFRP\bin` 一起加入。全机安装已提权会直接添加；用户安装会单独请求一次 UAC，取消不影响安装和使用。如果系统使用第三方杀毒软件（Windows Defender 已关闭），排除项会添加失败并被忽略，需要在该杀软里手动加白
+- 交互式卸载会尝试清理旧版安装器留下的 Windows 安全中心排除项。
 
 ---
 

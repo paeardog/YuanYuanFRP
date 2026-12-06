@@ -73,7 +73,7 @@ const zh: Record<LegalTab, LegalDocument> = {
         heading: "系统权限与本地设置",
         bullets: [
           "开机自启：仅在设置中开启后，写入当前用户注册表 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run，关闭开关即移除。",
-          "Windows 安全中心排除项：安装程序可在你确认管理员授权后，将安装目录加入排除项以减少误报；取消授权不会影响安装和使用。",
+          "卸载旧版本遗留的 Windows 安全中心排除项时，卸载程序可能请求管理员授权。",
           "本软件不读取与 FRP 无关的个人文件，也不访问浏览器数据。",
         ],
       },
@@ -241,7 +241,7 @@ const en: Record<LegalTab, LegalDocument> = {
         heading: "System permissions and local settings",
         bullets: [
           "Start with Windows: only when enabled, the app writes to the current user's HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run key; turning it off removes the entry.",
-          "Windows Security exclusions: with your administrator consent, the installer can add the install folder to exclusions to reduce false positives. Declining does not affect installation or use.",
+          "The uninstaller may ask for administrator approval to remove Windows Security exclusions left by older versions.",
           "The app does not read personal files unrelated to FRP or access browser data.",
         ],
       },

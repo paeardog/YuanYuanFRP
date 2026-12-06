@@ -16,7 +16,8 @@ const enabledCount = computed(() => proxies.value.filter((p) => !p.disabled).len
 const editingLocked = computed(() => state.busy || props.running);
 const canOpenConfig = isTauriApp();
 const publicHost = computed(() => props.profile.publicHost?.trim() ?? "");
-const needsAccessHost = computed(() => !publicHost.value && proxies.value.some(proxy =>
+const accessHost = computed(() => publicHost.value || props.profile.serverAddr.trim());
+const showSetAccessHost = computed(() => !publicHost.value && proxies.value.some(proxy =>
   !proxy.disabled && (proxy.type === "tcp" || proxy.type === "udp"),
 ));
 
@@ -29,7 +30,7 @@ const accessAddresses = computed(() => new Map(proxies.value.map(proxy => [
   proxy.id,
   proxy.type === "http" || proxy.type === "https"
     ? proxy.customDomains.join(", ")
-    : (publicHost.value && proxy.remotePort ? endpoint(publicHost.value, proxy.remotePort) : ""),
+    : (accessHost.value && proxy.remotePort ? endpoint(accessHost.value, proxy.remotePort) : ""),
 ])));
 </script>
 
@@ -138,7 +139,7 @@ const accessAddresses = computed(() => new Map(proxies.value.map(proxy => [
     <div v-if="proxies.length" class="tunnels-hint">
       <Power :size="13" />
       <span>{{ t(running ? "tunnels.editWhileStopped" : "tunnels.hint") }}</span>
-      <button v-if="needsAccessHost && !editingLocked" type="button" class="text-button"
+      <button v-if="showSetAccessHost && !editingLocked" type="button" class="text-button"
         @click="store.openProfileEdit(profile.id)">
         {{ t("tunnels.setAccessHost") }}
       </button>

@@ -351,7 +351,7 @@ const mockStateValue: AppState = {
       serverAddr: "frp.example.com",
       serverPort: 7000,
       publicHost: "home.example.com",
-      token: "demo-token",
+      token: "",
       proxies: [
         {
           id: "p1",

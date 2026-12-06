@@ -19,12 +19,17 @@ use crate::types::{
 use crate::update::{cleanup_app_updates, download_app_update, Updater};
 use crate::validation::validate_profile;
 
+#[derive(Default)]
 pub(crate) struct Operations {
     // A manual action invalidates startup auto-connect.
     generation: u64,
     connections: BTreeMap<String, Connection>,
-    install_cancel: Option<oneshot::Sender<()>>,
+    install: Option<FrpcInstall>,
     closing: bool,
+}
+
+struct FrpcInstall {
+    cancel: Option<oneshot::Sender<()>>,
 }
 
 struct Connection {
@@ -35,6 +40,24 @@ struct Connection {
 }
 
 impl Operations {
+    fn begin_install(&mut self) -> oneshot::Receiver<()> {
+        debug_assert!(self.install.is_none());
+        let (cancel, cancelled) = oneshot::channel();
+        self.install = Some(FrpcInstall { cancel: Some(cancel) });
+        cancelled
+    }
+
+    fn request_install_cancel(&mut self) -> bool {
+        let Some(install) = &mut self.install else {
+            return false;
+        };
+        // Keep the install active until its worker has dropped the download and sent its final event.
+        if let Some(cancel) = install.cancel.take() {
+            let _ = cancel.send(());
+        }
+        true
+    }
+
     pub(crate) async fn has_child(&self, id: &str) -> bool {
         if let Some(connection) = self.connections.get(id) {
             connection.runner.snapshot().await.has_child
@@ -102,12 +125,7 @@ impl App {
         let updater = Updater::new(app_dir, store.dir());
 
         Self {
-            operations: Mutex::new(Operations {
-                generation: 0,
-                connections: BTreeMap::new(),
-                install_cancel: None,
-                closing: false,
-            }),
+            operations: Mutex::new(Operations::default()),
             store: Mutex::new(store),
             logs,
             updater: Mutex::new(updater),
@@ -259,7 +277,7 @@ impl App {
         if operation.closing {
             return Err("应用正在退出".into());
         }
-        if operation.install_cancel.is_some() {
+        if operation.install.is_some() {
             return Err("请等待 frpc 安装完成后再启动".into());
         }
         if let Some(connection) = operation.connections.get_mut(id) {
@@ -302,7 +320,7 @@ impl App {
         restart: bool,
     ) -> Result<(), String> {
         let mut operation = self.operations.lock().await;
-        if operation.install_cancel.is_none() && !operation.closing {
+        if operation.install.is_none() && !operation.closing {
             operation.generation += 1;
         }
         let id = self.selected_or(profile_id).await;
@@ -363,7 +381,7 @@ impl App {
             return;
         }
         let auto_reconnect = self.store.lock().await.settings().auto_reconnect;
-        let install_in_progress = operation.install_cancel.is_some();
+        let install_in_progress = operation.install.is_some();
         let mut changed = false;
         let mut ready = Vec::new();
         let mut failures = Vec::new();
@@ -426,10 +444,11 @@ impl App {
         })?;
         // 列表按新到旧返回；顺带回填 latest，避免「最新版本」为空时跳过旧版警告。
         if let Some(latest) = versions.first() {
-            let mut updater = self.updater.lock().await;
-            updater.set_latest_version(latest.clone());
+            // Match start and check_for_update: acquire operations before updater.
             let operation = self.operations.lock().await;
-            if !operation.closing {
+            if !operation.closing && operation.install.is_none() {
+                let mut updater = self.updater.lock().await;
+                updater.set_latest_version(latest.clone());
                 *self.runtime.lock().await = updater.installed_info().await;
                 self.emit_state(app, &operation).await;
             }
@@ -438,7 +457,7 @@ impl App {
     }
 
     pub async fn check_for_update(&self, app: &AppHandle) -> Result<RuntimeInfo, String> {
-        if self.operations.lock().await.install_cancel.is_some() {
+        if self.operations.lock().await.install.is_some() {
             return Err("frpc 安装正在进行".into());
         }
         let latest = Updater::latest_version().await.inspect_err(|err| {
@@ -447,7 +466,7 @@ impl App {
         })?;
 
         let operation = self.operations.lock().await;
-        if operation.closing || operation.install_cancel.is_some() {
+        if operation.closing || operation.install.is_some() {
             return Ok(self.snapshot_with(&operation).await.runtime);
         }
         let mut updater = self.updater.lock().await;
@@ -549,7 +568,7 @@ impl App {
         version: Option<String>,
     ) -> Result<(), String> {
         let mut operation = self.operations.lock().await;
-        if operation.install_cancel.is_some() {
+        if operation.install.is_some() {
             return Ok(());
         }
         if operation.closing {
@@ -569,8 +588,7 @@ impl App {
         let resume_startup = on_launch && operation.generation == 0;
         operation.generation += 1;
         let generation = operation.generation;
-        let (cancel, cancelled) = oneshot::channel();
-        operation.install_cancel = Some(cancel);
+        let cancelled = operation.begin_install();
         let state = self.clone();
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -586,12 +604,10 @@ impl App {
     }
 
     pub async fn cancel_install(&self) -> Result<(), String> {
-        match self.operations.lock().await.install_cancel.take() {
-            Some(cancel) => {
-                let _ = cancel.send(());
-                Ok(())
-            }
-            None => Err("当前没有正在进行的 frpc 下载".into()),
+        if self.operations.lock().await.request_install_cancel() {
+            Ok(())
+        } else {
+            Err("当前没有正在进行的 frpc 下载".into())
         }
     }
 
@@ -625,13 +641,12 @@ impl App {
             biased;
             _ = cancelled => {
                 let mut operation = self.operations.lock().await;
-                operation.install_cancel = None;
                 if operation.closing {
+                    operation.install = None;
                     return false;
                 }
                 self.logs.add_with_level("info", "frpc 下载安装已取消");
                 self.emit_state(app, &operation).await;
-                drop(operation);
                 let _ = app.emit(
                     "update:progress",
                     DownloadProgress {
@@ -643,14 +658,15 @@ impl App {
                         error: String::new(),
                     },
                 );
+                operation.install = None;
                 return false;
             }
             outcome = install => outcome,
         };
 
         let mut operation = self.operations.lock().await;
-        operation.install_cancel = None;
         if operation.closing {
+            operation.install = None;
             return false;
         }
         match &result {
@@ -666,13 +682,14 @@ impl App {
         if let Ok(Some(progress)) = terminal_progress.into_inner() {
             let _ = app.emit("update:progress", progress);
         }
+        operation.install = None;
         result.is_ok()
     }
 
     pub async fn startup(&self, app: &AppHandle) {
         let installed = {
             let mut operation = self.operations.lock().await;
-            if operation.closing || operation.install_cancel.is_some() {
+            if operation.closing || operation.install.is_some() {
                 return;
             }
             let info = self.updater.lock().await.installed_info().await;
@@ -685,8 +702,7 @@ impl App {
 
             let settings = self.store.lock().await.settings().clone();
             if !installed && settings.auto_install_frpc == Some(true) {
-                let (cancel, cancelled) = oneshot::channel();
-                operation.install_cancel = Some(cancel);
+                let cancelled = operation.begin_install();
                 drop(operation);
                 self.run_install(app, &settings.frpc_source, None, cancelled)
                     .await
@@ -736,12 +752,35 @@ impl App {
             self.emit_state(app, &operation).await;
             return Err(err);
         }
-        if let Some(cancel) = operation.install_cancel.take() {
-            let _ = cancel.send(());
+        if operation.request_install_cancel() {
             // Let the install future drop its staging directory before exit.
             drop(self.updater.lock().await);
         }
         app.exit(0);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelled_install_keeps_its_slot_until_the_worker_finishes() {
+        let mut operation = Operations::default();
+        assert!(!operation.request_install_cancel());
+
+        let mut first = operation.begin_install();
+        assert!(operation.request_install_cancel());
+        assert_eq!(first.try_recv(), Ok(()));
+        assert!(operation.install.is_some());
+        assert!(operation.request_install_cancel());
+
+        // The first worker has now finished handling cancellation.
+        operation.install = None;
+        let mut second = operation.begin_install();
+        assert_eq!(second.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        assert!(operation.request_install_cancel());
+        assert_eq!(second.try_recv(), Ok(()));
     }
 }

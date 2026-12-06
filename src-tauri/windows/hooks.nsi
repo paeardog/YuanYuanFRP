@@ -2,8 +2,8 @@
 ;
 ; The Tauri template creates the shortcuts, Start Menu entry and uninstall
 ; registration. This file drops the stock welcome page so the installer opens
-; with the language picker and then the install-mode page, adds the Windows
-; Security exclusions and cleans the managed frpc binary on uninstall.
+; with the language picker and then the install-mode page. On uninstall it
+; clears legacy Windows Security exclusions and cleans the managed frpc binary.
 
 ; Assets used by this file. Resolved here because ${__FILEDIR__} inside a
 ; macro body expands to the file that inserts the macro, not this one.
@@ -29,37 +29,6 @@
 Var YYEnvAppData
 Var YYDefenderPath
 Var YYLegacyDefenderPath
-; Set by the options page in the custom installer template (1 = add exclusions).
-Var YYDefenderOpt
-
-; ---------------------------------------------------------------------------
-; Windows Security exclusions
-; ---------------------------------------------------------------------------
-
-!macro NSIS_HOOK_POSTINSTALL
-  ${IfNot} ${Silent}
-  ${AndIf} $PassiveMode <> 1
-  ${AndIf} $UpdateMode <> 1
-  ${AndIf} $YYDefenderOpt = 1
-    InitPluginsDir
-    File /oname=$PLUGINSDIR\yyfrp-defender.ps1 "${YY_INSTALLER_DIR}\defender.ps1"
-    ; frpc lives in the per-user data directory, which is not $INSTDIR.
-    ReadEnvStr $YYEnvAppData "APPDATA"
-    StrCpy $YYDefenderPath "$YYEnvAppData\YuanYuanFRP\bin"
-    DetailPrint "正在将安装目录与 frpc 目录添加到 Windows 安全中心排除项..."
-    ; Sysnative addresses 64-bit PowerShell from the 32-bit installer stub;
-    ; the Defender module is only available there.
-    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\yyfrp-defender.ps1" -Mode Add -TargetPath "$INSTDIR|$YYDefenderPath"'
-    Pop $0
-    Pop $1
-    ${If} $0 == 0
-      DetailPrint "已添加 Windows 安全中心排除项。"
-    ${Else}
-      DetailPrint "未添加 Windows 安全中心排除项（已取消授权或当前环境不支持），不影响使用。"
-    ${EndIf}
-    Delete "$PLUGINSDIR\yyfrp-defender.ps1"
-  ${EndIf}
-!macroend
 
 !macro YY_REMOVE_FRPC DIRECTORY
   StrCpy $0 "${DIRECTORY}"
@@ -83,6 +52,7 @@ Var YYDefenderOpt
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; Clean up exclusions added by older installers on interactive removal.
   ${IfNot} ${Silent}
   ${AndIf} $PassiveMode <> 1
   ${AndIf} $UpdateMode <> 1
@@ -92,7 +62,8 @@ Var YYDefenderOpt
     StrCpy $YYDefenderPath "$YYEnvAppData\YuanYuanFRP\bin"
     StrCpy $YYLegacyDefenderPath "$YYEnvAppData\${BUNDLEID}\bin"
     DetailPrint "正在移除 Windows 安全中心排除项..."
-    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\yyfrp-defender.ps1" -Mode Remove -TargetPath "$INSTDIR|$YYDefenderPath|$YYLegacyDefenderPath"'
+    ; Sysnative selects 64-bit PowerShell from the 32-bit uninstaller stub.
+    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\yyfrp-defender.ps1" -TargetPath "$INSTDIR|$YYDefenderPath|$YYLegacyDefenderPath"'
     Pop $0
     Pop $1
     Delete "$PLUGINSDIR\yyfrp-defender.ps1"

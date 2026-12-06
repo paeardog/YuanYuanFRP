@@ -13,6 +13,8 @@ pub mod uninstall;
 mod update;
 mod validation;
 
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -34,6 +36,7 @@ fn app_icon() -> tauri::image::Image<'static> {
 
 const DATA_DIR_NAME: &str = "YuanYuanFRP";
 const PREVIOUS_DATA_DIR_NAME: &str = "cn.yuanyuan.frp";
+const LEGACY_MIGRATION_MARKER: &str = ".legacy-config-migrated";
 
 fn config_dir(target: PathBuf) -> (PathBuf, Option<String>) {
     let legacy = target.with_file_name(PREVIOUS_DATA_DIR_NAME);
@@ -43,6 +46,10 @@ fn config_dir(target: PathBuf) -> (PathBuf, Option<String>) {
 
     match migrate_config(&legacy, &target) {
         Ok(()) => (target, None),
+        Err(err) if target.is_dir() => (
+            target,
+            Some(format!("无法完成旧配置迁移，继续使用当前配置目录：{err}")),
+        ),
         Err(err) => (
             legacy,
             Some(format!("无法迁移配置，继续使用原配置目录：{err}")),
@@ -50,44 +57,179 @@ fn config_dir(target: PathBuf) -> (PathBuf, Option<String>) {
     }
 }
 
-fn migrate_config(legacy: &Path, target: &Path) -> std::io::Result<()> {
-    // Both folders can exist (ancient YuanYuanFRP leftovers plus the folder
-    // used until this build); overlay the newer data on top of the old one.
+fn migrate_config(legacy: &Path, target: &Path) -> io::Result<()> {
     if target.is_dir() {
-        return copy_config(legacy, target);
+        let marker = target.join(LEGACY_MIGRATION_MARKER);
+        if marker.is_file() {
+            return Ok(());
+        }
+        copy_config(legacy, target)?;
+        return store::atomic_write(&marker, b"");
     }
     // A rename keeps the whole directory together. If we have to copy, publish
     // the replacement directory only after every file has been copied.
-    if std::fs::rename(legacy, target).is_ok() {
+    if fs::rename(legacy, target).is_ok() {
         return Ok(());
     }
     let staging = target.with_file_name(format!(".yuanyuanfrp-migration-{}", id::new_id()));
-    std::fs::create_dir(&staging)?;
-    let result = copy_config(legacy, &staging).and_then(|()| std::fs::rename(&staging, target));
+    fs::create_dir(&staging)?;
+    let result = copy_config(legacy, &staging)
+        .and_then(|()| store::atomic_write(&staging.join(LEGACY_MIGRATION_MARKER), b""))
+        .and_then(|()| fs::rename(&staging, target));
     if result.is_err() {
-        let _ = std::fs::remove_dir_all(staging);
+        let _ = fs::remove_dir_all(staging);
     }
     result
 }
 
-fn copy_config(from: &Path, to: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(from)? {
+fn copy_config(from: &Path, to: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(from)? {
         let entry = entry?;
         let kind = entry.file_type()?;
         let destination = to.join(entry.file_name());
         if kind.is_dir() {
-            std::fs::create_dir_all(&destination)?;
+            match fs::create_dir(&destination) {
+                Ok(()) => {}
+                Err(err)
+                    if err.kind() == io::ErrorKind::AlreadyExists
+                        && fs::symlink_metadata(&destination)?.is_dir() => {}
+                Err(err) => return Err(err),
+            }
             copy_config(&entry.path(), &destination)?;
         } else if kind.is_file() {
-            std::fs::copy(entry.path(), destination)?;
+            match fs::symlink_metadata(&destination) {
+                Ok(existing) => {
+                    if !existing.is_file() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "当前配置目录包含与旧配置文件冲突的路径",
+                        ));
+                    }
+                    // Older releases could leave both directories behind after a successful merge.
+                    if existing.modified()? >= entry.metadata()?.modified()? {
+                        continue;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
+            let staging = to.join(format!(".yuanyuanfrp-migration-{}.tmp", id::new_id()));
+            let result =
+                fs::copy(entry.path(), &staging).and_then(|_| fs::rename(&staging, destination));
+            if result.is_err() {
+                let _ = fs::remove_file(staging);
+            }
+            result?;
         } else {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
                 "旧配置目录包含无法迁移的文件",
             ));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("yyfrp-migration-test-{}", id::new_id()));
+            fs::create_dir(&path).unwrap();
+            fs::create_dir(path.join(PREVIOUS_DATA_DIR_NAME)).unwrap();
+            Self(path)
+        }
+
+        fn write(&self, directory: &str, name: &str, content: &str, modified: u64) {
+            let path = self.0.join(directory).join(name);
+            fs::write(&path, content).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(modified))
+                .unwrap();
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn merges_once_and_preserves_changes_on_following_starts() {
+        let fixture = Fixture::new();
+        let target = fixture.0.join(DATA_DIR_NAME);
+        fs::create_dir(&target).unwrap();
+        fixture.write(DATA_DIR_NAME, "profiles.json", "old target", 10);
+        fixture.write(PREVIOUS_DATA_DIR_NAME, "profiles.json", "newer legacy", 20);
+        fixture.write(PREVIOUS_DATA_DIR_NAME, "settings.json", "legacy settings", 20);
+
+        assert_eq!(config_dir(target.clone()), (target.clone(), None));
+        assert_eq!(
+            fs::read_to_string(target.join("profiles.json")).unwrap(),
+            "newer legacy"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("settings.json")).unwrap(),
+            "legacy settings"
+        );
+        assert!(target.join(LEGACY_MIGRATION_MARKER).is_file());
+
+        fixture.write(DATA_DIR_NAME, "profiles.json", "saved after migration", 10);
+        assert_eq!(config_dir(target.clone()), (target.clone(), None));
+        assert_eq!(
+            fs::read_to_string(target.join("profiles.json")).unwrap(),
+            "saved after migration"
+        );
+    }
+
+    #[test]
+    fn first_start_with_the_fix_preserves_newer_current_data() {
+        let fixture = Fixture::new();
+        let target = fixture.0.join(DATA_DIR_NAME);
+        fs::create_dir(&target).unwrap();
+        fixture.write(PREVIOUS_DATA_DIR_NAME, "profiles.json", "pre-upgrade backup", 10);
+        fixture.write(DATA_DIR_NAME, "profiles.json", "saved on previous release", 20);
+
+        assert_eq!(config_dir(target.clone()), (target.clone(), None));
+        assert_eq!(
+            fs::read_to_string(target.join("profiles.json")).unwrap(),
+            "saved on previous release"
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.0.join(PREVIOUS_DATA_DIR_NAME).join("profiles.json")).unwrap(),
+            "pre-upgrade backup"
+        );
+    }
+
+    #[test]
+    fn failed_merge_keeps_the_current_directory_and_can_retry() {
+        let fixture = Fixture::new();
+        let target = fixture.0.join(DATA_DIR_NAME);
+        fs::create_dir(&target).unwrap();
+        fs::create_dir(target.join("profiles.json")).unwrap();
+        fixture.write(PREVIOUS_DATA_DIR_NAME, "profiles.json", "legacy profiles", 20);
+
+        let (directory, warning) = config_dir(target.clone());
+        assert_eq!(directory, target);
+        assert!(warning.is_some());
+        assert!(!target.join(LEGACY_MIGRATION_MARKER).exists());
+
+        fs::remove_dir(target.join("profiles.json")).unwrap();
+        assert_eq!(config_dir(target.clone()), (target.clone(), None));
+        assert_eq!(
+            fs::read_to_string(target.join("profiles.json")).unwrap(),
+            "legacy profiles"
+        );
+    }
 }
 
 pub fn run() {
