@@ -53,6 +53,23 @@ screenshots/
 
 ---
 
+## ⬇️ 下载
+
+前往 [Releases](https://github.com/paeardog/YuanYuanFRP/releases) 下载最新版本：
+
+| 平台 | 文件 | 说明 |
+|---|---|---|
+| Windows 10/11 x64 | `YuanYuanFRP-Setup-<版本>.exe` | NSIS 安装器，可选择仅当前用户或所有用户 |
+| macOS 10.15+ | `YuanYuanFRP_<版本>_universal.dmg` | 通用二进制，同时支持 Apple Silicon 与 Intel |
+
+macOS 版本未使用 Apple 开发者证书签名及公证，首次打开若提示“无法验证开发者”，请右键点击应用选择“打开”，或执行：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/YuanYuanFRP.app
+```
+
+---
+
 ## 🚀 快速开始
 
 ### 环境要求
