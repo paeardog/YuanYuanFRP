@@ -1,5 +1,6 @@
 param(
-    # `-File` mode rejects a repeated parameter name, so the directories come
+    [ValidateSet('Add', 'Remove')][string]$Mode = 'Add',
+    # `-File` mode rejects a repeated parameter name, so both directories come
     # in one value separated by `|` (not a legal character in Windows paths).
     [Parameter(Mandatory = $true)][string]$TargetPath,
     [switch]$Elevated
@@ -10,7 +11,8 @@ $ErrorActionPreference = 'Stop'
 $paths = @($TargetPath -split '\|' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
 if ($paths.Count -eq 0) { exit 2 }
 
-# A per-user uninstall may need elevation to remove legacy exclusions.
+# A machine-wide install already runs elevated; only a per-user install needs
+# the extra UAC round trip.
 $isAdmin = $false
 try {
     $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -25,6 +27,7 @@ if (-not $Elevated -and -not $isAdmin) {
         $arguments = @(
             '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
             '-File', ('"{0}"' -f $PSCommandPath),
+            '-Mode', $Mode,
             '-TargetPath', ('"{0}"' -f ($paths -join '|')),
             '-Elevated'
         )
@@ -35,11 +38,21 @@ if (-not $Elevated -and -not $isAdmin) {
     }
 }
 
+$failed = $false
 foreach ($path in $paths) {
-    try {
-        Remove-MpPreference -ExclusionPath $path -ErrorAction Stop
-    } catch {
-        # A missing exclusion or unavailable Defender service does not block uninstall.
+    if ($Mode -eq 'Add') {
+        try {
+            Add-MpPreference -ExclusionPath $path -ErrorAction Stop
+        } catch {
+            $failed = $true
+        }
+    } else {
+        try {
+            Remove-MpPreference -ExclusionPath $path -ErrorAction Stop
+        } catch {
+            # Not present, or removal failed: nothing else to do.
+        }
     }
 }
+if ($failed) { exit 2 }
 exit 0

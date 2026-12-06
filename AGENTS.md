@@ -18,7 +18,7 @@
 
 - 应用名 **YuanYuanFRP**，中文名 **源源FRP**，包标识 `cn.yuanyuan.frp`；Logo 是哭泣的吉祥物（由来见 README「Logo 的由来」）。
 - 技术栈固定：**Tauri 2（Rust）+ Vue 3 + TypeScript + Vite + naive-ui + NSIS（安装时可选 per-user / per-machine）**。
-- **不内嵌、不重新编译 frp**。frpc 是独立官方二进制，由 `update.rs` 从 GitHub Releases 下载、SHA256 校验、解压到 `%APPDATA%\YuanYuanFRP\bin\frpc.exe`（与安装模式无关，旧版放在安装目录的文件会迁移过来），并通过 `frpc -v` 自检。
+- **不内嵌、不重新编译 frp**。frpc 是独立官方二进制，由 `update.rs` 从 GitHub Releases 下载、SHA256 校验、解压到 `%APPDATA%\YuanYuanFRP\bin\frpc.exe`（与安装模式无关，旧版放在安装目录的文件会迁移过来），并通过 `frpc -v` 自检。安装时把安装目录与该 bin 目录一并加入 Defender 排除项。
 - 配置目录固定为 **`%APPDATA%\YuanYuanFRP`**。旧目录 `%APPDATA%\cn.yuanyuan.frp` 需在启动时迁移（两目录并存时以旧目录数据覆盖合并），卸载“删除应用程序数据”需同时清理新旧目录。
 - 前后端字段统一 **camelCase**（Rust `serde(rename_all = "camelCase")`）。`localIP` 是特例：显式 `rename = "localIP"` + `alias = "localIp"`。
 - 关闭窗口 = 隐藏到托盘，不是退出；单实例启动要把已有窗口显示出来。
@@ -27,10 +27,10 @@
 - frpc 意外退出后 5 秒自动重连；手动停止（标记 `user_stopped`）不重连。
 - frpc 下载默认 `ghproxy`，失败回退 GitHub；镜像前缀列表在 `update.rs`（`GHPROXY_PREFIXES` / `GHFAST_PREFIXES`），设置值为 `github` / `ghproxy` / `ghfast`。
 - 配置校验允许空隧道列表，先建配置再加隧道；不要恢复“至少一个隧道”的硬校验。
-- 安装流程保持 Windows 安全中心设置。交互式卸载仍应清理旧版留下的 Defender 排除项，包括 `$INSTDIR`、`%APPDATA%\YuanYuanFRP\bin` 和 `%APPDATA%\cn.yuanyuan.frp\bin`。`defender.ps1` 在需要时请求管理员授权，多条路径用 `|` 拼成单个 `-TargetPath` 参数。
+- Defender 排除项需要管理员权限：per-machine 安装已提权时直接添加，per-user 由 `defender.ps1` 额外请求一次 UAC，失败静默即可；不要改成强制管理员安装。安装与卸载都要把 `$INSTDIR` 和 `%APPDATA%\YuanYuanFRP\bin` 两处一起加/删（卸载时再加 `%APPDATA%\cn.yuanyuan.frp\bin` 旧路径），且多条路径拼成一个 `-TargetPath` 参数用 `|` 分隔（`powershell -File` 重复同名参数会直接报错）。
 - 安装模式固定 `installMode: "both"`：per-machine 装到 `C:\Program Files\YuanYuanFRP`（HKLM），per-user 默认 `%LOCALAPPDATA%\YuanYuanFRP`（HKCU，会沿用上次安装位置）。`uninstall.rs` 必须能同时找到 HKCU、HKLM 64/32 位视图下的卸载项，并按 `InstallLocation` 校验当前 exe；CreateProcess 遇到 740 时用 ShellExecute `runas` 兜底提权。
 - 安装器用自定义模板 `src-tauri/windows/installer/installer.nsi`（基于上游 Tauri v2.12.7，不要回退内置模板）：始终以普通权限启动（`RequestExecutionLevel user`，不再用 MultiUser.nsh）；安装范围页默认“仅为我”，选“所有用户”才 `ExecShell runas` 带 `/YYELEVATED` 自重启继续（发起提权后原窗口必须无条件 `Quit`——ExecShell 的错误码在成功拉起子进程时也可能置位，不能拿它决定是否退出，否则旧窗口会残留）；静默/被动 `/AllUsers` 同样先自提权。范围写入卸载键 `InstallMode`（`all`/`current`），卸载器据此切换 HKLM/HKCU（注册表记录缺失时按 `$INSTDIR` 是否在 `$PROGRAMFILES64` 下兜底判定），per-machine 卸载需自身 runas 提权。安装器是 32 位进程，读写注册表前必须 `SetRegView 64`，否则全用户卸载键会落进 `WOW6432Node`；NSIS 里传运行时变量用 `$LANGUAGE` 而不是 `${LANGUAGE}`。
-- 安装器选项页（目录页之后）默认勾选开始菜单快捷方式（`$YYStartMenuOpt`，`/NS` 仍可在静默安装时禁用）。
+- 安装器选项页（目录页之后）两个默认勾选的复选框：开始菜单快捷方式（`$YYStartMenuOpt`，`/NS` 仍可静默禁用）与 Windows 安全中心排除项（`$YYDefenderOpt`，仅勾选时才跑 `defender.ps1`；per-user 下由脚本自行请求一次 UAC）。静默安装固定为“建快捷方式、跳过排除项”。
 - 安装器界面保持极简：**不要自定义欢迎页**（`MUI_PAGE_WELCOME` 置空）。交互式安装先弹 MUI 自带语言选择（`displayLanguageSelector: true` + `MUI_LANGDLL_ALWAYSSHOW`，标题/说明中英双语），再进安装范围页；静默/被动/更新安装跳过语言选择。自定义页面的 `LangString` 只写了中/英两种，新增语言需同步补齐。
 
 ---
@@ -125,7 +125,7 @@ cd src-tauri && cargo tauri build
 - NSIS 静默参数 `/S` 在 Git Bash 会被 MSYS 转成路径，必须用 PowerShell 原生调用，否则会得到假阴性；静默模式的安装模式用 `/AllUsers`、`/CurrentUser`。
 - 图形卸载器在无头环境不弹窗、秒退 0，不要靠 GUI 判断卸载是否生效。
 - `tauri build` 打包阶段报 `os error 5/32`（拒绝访问/文件被占用）通常是上一个安装器或测试 exe 还在运行，先关掉再构建。
-- Windows Defender 服务不可用时，`defender.ps1` 跳过旧排除项清理并继续卸载。
+- 系统装了第三方杀软（如 Kaspersky）时 Windows Defender 会关闭，`Add-MpPreference` / `Get-MpPreference` 报 `0x800106ba`，排除项必然失败，属环境问题；脚本按设计静默失败。
 
 ---
 

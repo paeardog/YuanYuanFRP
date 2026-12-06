@@ -124,7 +124,7 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundl
 │   │   ├── autostart.rs       # 注册表 Run 项
 │   │   └── uninstall.rs       # --uninstall 命令行卸载
 │   ├── capabilities/          # 权限声明
-│   ├── windows/hooks.nsi      # 安装器钩子（语言选择、卸载清理）
+│   ├── windows/hooks.nsi      # 安装器钩子（语言选择、Defender 排除项、卸载清理）
 │   ├── windows/installer/     # 安装器位图（header / sidebar）与 defender.ps1
 │   └── tauri.conf.json
 └── README.md
@@ -157,7 +157,7 @@ node frontend/node_modules/@tauri-apps/cli/tauri.js build --ci --no-sign --bundl
 - ✅ 创建开始菜单项
 - ✅ 卸载时勾选「删除应用程序数据」可清除当前用户的配置与 frpc 缓存（旧版数据会自动迁移到新目录）
 - 💡 frpc 统一放在 `%APPDATA%\YuanYuanFRP\bin`，两种安装模式共用，重装/切换模式不用重新下载（旧版 `%APPDATA%\cn.yuanyuan.frp` 会自动迁移）
-- 交互式卸载会尝试清理旧版安装器留下的 Windows 安全中心排除项。
+- 交互式安装可选择将安装目录和 `%APPDATA%\YuanYuanFRP\bin` 加入 Windows 安全中心排除项。仅当前用户安装且选择此项时，安装器会额外请求管理员授权。取消授权后安装可以继续。
 
 ---
 

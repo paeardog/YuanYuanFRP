@@ -112,7 +112,10 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   RequestExecutionLevel user
 !endif
 
-; Both mode starts unprivileged and restarts elevated for all-users installs.
+; Both mode runs unprivileged and only elevates on demand:
+;  - choosing "all users" restarts the elevated installer (UAC at that point),
+;  - per-user installs only ask for UAC when adding the Windows Security
+;    exclusions (optional, see the options page).
 !if "${INSTALLMODE}" == "both"
   RequestExecutionLevel user
 !endif
@@ -125,6 +128,7 @@ Var YYUserRadio
 Var YYAllRadio
 Var YYStartMenuOpt
 Var YYStartMenuCheck
+Var YYDefenderCheck
 
 ; Shared helpers (macros so the uninstaller can use them too; must be defined
 ; before the first !insertmacro).
@@ -555,6 +559,8 @@ LangString YYOptionsSubtitle ${LANG_SIMPCHINESE} "选择安装时要创建的内
 LangString YYOptionsSubtitle ${LANG_ENGLISH} "Choose what to create during installation."
 LangString YYCreateStartMenu ${LANG_SIMPCHINESE} "创建开始菜单快捷方式"
 LangString YYCreateStartMenu ${LANG_ENGLISH} "Create a Start Menu shortcut"
+LangString YYDefenderExclusion ${LANG_SIMPCHINESE} "将安装目录与 frpc 目录添加到 Windows 安全中心排除项（添加时需要管理员确认）"
+LangString YYDefenderExclusion ${LANG_ENGLISH} "Add the install and frpc folders to Windows Security exclusions (asks for administrator approval)"
 
 ; ---------------------------------------------------------------------------
 ; Install mode page: per-user by default, elevation only when requested.
@@ -605,7 +611,7 @@ Function YYModePageLeave
 FunctionEnd
 
 ; ---------------------------------------------------------------------------
-; Options page: creating a Start Menu shortcut is enabled by default.
+; Options page: Start Menu shortcut and Defender exclusion are opt-out.
 ; ---------------------------------------------------------------------------
 Function YYOptionsPage
   ${If} $PassiveMode = 1
@@ -619,6 +625,11 @@ Function YYOptionsPage
   ${If} $YYStartMenuOpt = 1
     ${NSD_Check} $YYStartMenuCheck
   ${EndIf}
+  ${NSD_CreateCheckbox} 0 20u 100% 30u "$(YYDefenderExclusion)"
+  Pop $YYDefenderCheck
+  ${If} $YYDefenderOpt = 1
+    ${NSD_Check} $YYDefenderCheck
+  ${EndIf}
   nsDialogs::Show
 FunctionEnd
 
@@ -628,6 +639,12 @@ Function YYOptionsPageLeave
     StrCpy $YYStartMenuOpt 1
   ${Else}
     StrCpy $YYStartMenuOpt 0
+  ${EndIf}
+  ${NSD_GetState} $YYDefenderCheck $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $YYDefenderOpt 1
+  ${Else}
+    StrCpy $YYDefenderOpt 0
   ${EndIf}
 FunctionEnd
 
@@ -728,6 +745,7 @@ Function .onInit
   !endif
 
   StrCpy $YYStartMenuOpt 1
+  StrCpy $YYDefenderOpt 1
 
   !insertmacro YY_APPLY_CONTEXT
 
